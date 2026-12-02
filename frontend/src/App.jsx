@@ -6,25 +6,28 @@ import BehaviorPage from './pages/Behavior/BehaviorPage'
 import PopulationPage from './pages/Population/PopulationPage'
 import AgentIntelligencePage from './pages/Agents/AgentIntelligencePage'
 import CaseManagementPage from './pages/Cases/CaseManagementPage'
+import LLMInvestigatorPage from './pages/LLM/LLMInvestigatorPage'
 
 const API_BASE = '/api'
 
 const navItems = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'population', label: 'Population' },
-  { id: 'transactions', label: 'Transaction Intelligence' },
-  { id: 'behavior', label: 'Behavior Analytics' },
-  { id: 'drift', label: 'Concept Drift' },
-  { id: 'scenarios', label: 'Scenarios' },
-  { id: 'networks', label: 'Network Intelligence' },
-  { id: 'agents', label: 'Agent Intelligence' },
-  { id: 'cases', label: 'Case Management' },
-  { id: 'validation', label: 'Validation' },
-  { id: 'reports', label: 'Reports' },
+  { section: 'Workspace', id: 'overview', label: 'Overview' },
+  { section: 'Workspace', id: 'population', label: 'Population' },
+  { section: 'Monitoring', id: 'transactions', label: 'Transactions' },
+  { section: 'Monitoring', id: 'behavior', label: 'Behavior analytics' },
+  { section: 'Monitoring', id: 'drift', label: 'Concept drift' },
+  { section: 'Monitoring', id: 'scenarios', label: 'Scenarios' },
+  { section: 'Monitoring', id: 'networks', label: 'Network intelligence' },
+  { section: 'Investigation', id: 'agents', label: 'Agent findings' },
+  { section: 'Investigation', id: 'cases', label: 'Case management' },
+  { section: 'Investigation', id: 'llm', label: 'LLM reports' },
+  { section: 'Governance', id: 'validation', label: 'Validation' },
+  { section: 'Governance', id: 'reports', label: 'Reports' },
 ]
 
 function App() {
   const [active, setActive] = useState('overview')
+  const [apiHealth, setApiHealth] = useState('checking')
   const [driftPeriods, setDriftPeriods] = useState([])
   const [scenarioData, setScenarioData] = useState({ scenarios: [], prevalence: [] })
   const [networkData, setNetworkData] = useState({ graph: null, metrics: null, structures: [] })
@@ -36,30 +39,43 @@ function App() {
   const [generatingSimulation, setGeneratingSimulation] = useState(false)
   const [agentStatus, setAgentStatus] = useState('')
   const [agentRefreshKey, setAgentRefreshKey] = useState(0)
+  const [dashboardError, setDashboardError] = useState('')
+  const [globalSearch, setGlobalSearch] = useState('')
+  const [submittedSearch, setSubmittedSearch] = useState('')
 
   useEffect(() => {
-    fetch(`${API_BASE}/simulations`)
-      .then((response) => response.json())
-      .then((data) => {
+    setDashboardError('')
+    Promise.all([
+      fetch(`${API_BASE}/simulations`),
+      fetch(`${API_BASE}/health`),
+    ])
+      .then(async ([simulationsResponse, healthResponse]) => {
+        if (!simulationsResponse.ok || !healthResponse.ok) throw new Error('Dashboard services are unavailable')
+        return [await simulationsResponse.json(), await healthResponse.json()]
+      })
+      .then(([data, health]) => {
         const available = data.simulations || []
         setSimulations(available)
         setSelectedSimulation(available[available.length - 1] || '')
+        setApiHealth(health.status === 'ok' ? 'online' : 'degraded')
       })
-      .catch(() => {})
+      .catch((error) => {
+        setApiHealth('offline')
+        setDashboardError(error.message)
+      })
   }, [])
 
   useEffect(() => {
+    setDashboardError('')
     const simParam = selectedSimulation ? `?sim_id=${encodeURIComponent(selectedSimulation)}` : ''
     const loadDrift = async () => {
       try {
         const res = await fetch(`${API_BASE}/drift/periods${simParam}`)
         if (!res.ok) throw new Error('drift unavailable')
         setDriftPeriods((await res.json()).periods || [])
-      } catch {
-        setDriftPeriods([
-          { id: 'baseline', label: 'Baseline', start_day: 1, end_day: 90 },
-          { id: 'drift_1', label: 'Drift 1', start_day: 91, end_day: 180 },
-        ])
+      } catch (error) {
+        setDashboardError(error.message)
+        setDriftPeriods([])
       }
     }
 
@@ -69,24 +85,15 @@ function App() {
           fetch(`${API_BASE}/scenarios${simParam}`),
           fetch(`${API_BASE}/scenarios/prevalence${simParam}`),
         ])
-        if (summary.ok && prevalence.ok) {
-          setScenarioData({
-            scenarios: (await summary.json()).scenarios || [],
-            prevalence: (await prevalence.json()).prevalence || [],
-          })
-          return
-        }
-      } catch {}
-      setScenarioData({
-        scenarios: [
-          { id: 'SC_01', type: 'Money Mule', participants: 10, transactions: 35, difficulty: 'medium' },
-          { id: 'SC_02', type: 'Structuring', participants: 7, transactions: 22, difficulty: 'hard' },
-        ],
-        prevalence: [
-          { scenario: 'Money Mule', count: 18 },
-          { scenario: 'Structuring', count: 12 },
-        ],
-      })
+        if (!summary.ok || !prevalence.ok) throw new Error('Scenario data is unavailable')
+        setScenarioData({
+          scenarios: (await summary.json()).scenarios || [],
+          prevalence: (await prevalence.json()).prevalence || [],
+        })
+      } catch (error) {
+        setDashboardError(error.message)
+        setScenarioData({ scenarios: [], prevalence: [] })
+      }
     }
 
     const loadNetworks = async () => {
@@ -96,23 +103,16 @@ function App() {
           fetch(`${API_BASE}/networks/metrics?center_account=ACC_10001${selectedSimulation ? `&sim_id=${encodeURIComponent(selectedSimulation)}` : ''}`),
           fetch(`${API_BASE}/networks/suspicious-structures${simParam}`),
         ])
-        if (graph.ok && metrics.ok && structures.ok) {
-          setNetworkData({
-            graph: await graph.json(),
-            metrics: await metrics.json(),
-            structures: (await structures.json()).structures || [],
-          })
-          return
-        }
-      } catch {}
-      setNetworkData({
-        graph: {
-          nodes: [{ id: 'ACC_10001', type: 'account' }, { id: 'DEV_118', type: 'device' }, { id: 'BEN_0091', type: 'beneficiary' }],
-          edges: [{ from: 'ACC_10001', to: 'DEV_118', type: 'USES' }, { from: 'ACC_10001', to: 'BEN_0091', type: 'SENDS_TO' }],
-        },
-        metrics: { degree_centrality: 0.87, betweenness: 0.63, connected_components: 14, clustering: 0.41 },
-        structures: [{ type: 'Money Mule', examples: [{ collection_account: 'ACC_10001', count: 100 }] }],
-      })
+        if (!graph.ok || !metrics.ok || !structures.ok) throw new Error('Network analytics are unavailable')
+        setNetworkData({
+          graph: await graph.json(),
+          metrics: await metrics.json(),
+          structures: (await structures.json()).structures || [],
+        })
+      } catch (error) {
+        setDashboardError(error.message)
+        setNetworkData({ graph: null, metrics: null, structures: [] })
+      }
     }
 
     const loadValidation = async () => {
@@ -122,20 +122,16 @@ function App() {
           fetch(`${API_BASE}/validation/checklist${simParam}`),
           fetch(`${API_BASE}/validation/data-quality${simParam}`),
         ])
-        if (summary.ok && checklist.ok && quality.ok) {
-          setValidationData({
-            summary: await summary.json(),
-            checklist: (await checklist.json()).checklist || [],
-            quality: await quality.json(),
-          })
-          return
-        }
-      } catch {}
-      setValidationData({
-        summary: { validation_score: 98.6, checks_passed: true },
-        checklist: [{ name: 'Population', status: 'ok' }, { name: 'Transactions', status: 'ok' }],
-        quality: { missing_values_pct: 0.02, duplicate_rows: 12, invalid_references: 0 },
-      })
+        if (!summary.ok || !checklist.ok || !quality.ok) throw new Error('Validation data is unavailable')
+        setValidationData({
+          summary: await summary.json(),
+          checklist: (await checklist.json()).checklist || [],
+          quality: await quality.json(),
+        })
+      } catch (error) {
+        setDashboardError(error.message)
+        setValidationData({ summary: null, checklist: [], quality: null })
+      }
     }
 
     const loadReports = async () => {
@@ -147,24 +143,20 @@ function App() {
           fetch(`${API_BASE}/reports/network${simParam}`),
           fetch(`${API_BASE}/reports/validation${simParam}`),
         ])
-        if (simulation.ok && behavior.ok && drift.ok && network.ok && validation.ok) {
-          setReportData({
-            simulation: await simulation.json(),
-            behavior: await behavior.json(),
-            drift: await drift.json(),
-            network: await network.json(),
-            validation: await validation.json(),
-          })
-          return
+        if (![simulation, behavior, drift, network, validation].every((response) => response.ok)) {
+          throw new Error('Report data is unavailable')
         }
-      } catch {}
-      setReportData({
-        simulation: { simulation_id: 'SIM_default', export_links: { csv: '/downloads/SIM_default.zip', pdf: '/downloads/SIM_default_report.pdf' } },
-        behavior: { report_url: '/downloads/behavior_SIM_default.pdf' },
-        drift: { report_url: '/downloads/drift_SIM_default.pdf' },
-        network: { report_url: '/downloads/network_SIM_default.pdf' },
-        validation: { report_url: '/downloads/validation_SIM_default.pdf' },
-      })
+        setReportData({
+          simulation: await simulation.json(),
+          behavior: await behavior.json(),
+          drift: await drift.json(),
+          network: await network.json(),
+          validation: await validation.json(),
+        })
+      } catch (error) {
+        setDashboardError(error.message)
+        setReportData({ simulation: null, behavior: null, drift: null, network: null, validation: null })
+      }
     }
 
     loadDrift()
@@ -295,15 +287,15 @@ function App() {
       </div>
       <div className="report-grid p-4">
         {[
-          { label: 'Simulation Summary', url: reportData.simulation?.export_links?.csv || reportData.simulation?.report_url || '/downloads/SIM_default.zip' },
-          { label: 'Behavior Analysis', url: reportData.behavior?.report_url || '/downloads/behavior_SIM_default.pdf' },
-          { label: 'Drift Analysis', url: reportData.drift?.report_url || '/downloads/drift_SIM_default.pdf' },
-          { label: 'Network Analysis', url: reportData.network?.report_url || '/downloads/network_SIM_default.pdf' },
-          { label: 'Validation Report', url: reportData.validation?.report_url || '/downloads/validation_SIM_default.pdf' },
+          { label: 'Simulation Summary', url: reportData.simulation?.export_links?.csv || reportData.simulation?.report_url },
+          { label: 'Behavior Analysis', url: reportData.behavior?.report_url },
+          { label: 'Drift Analysis', url: reportData.drift?.report_url },
+          { label: 'Network Analysis', url: reportData.network?.report_url },
+          { label: 'Validation Report', url: reportData.validation?.report_url },
         ].map((report) => (
           <div key={report.label} className="report-card">
             <div>{report.label}</div>
-            <div className="mt-2 text-[10px] text-slate-500">{report.url}</div>
+            <div className="mt-2 text-[10px] text-slate-500">{report.url || 'Unavailable'}</div>
           </div>
         ))}
       </div>
@@ -354,13 +346,14 @@ function App() {
   const pages = {
     overview: <OverviewPage simId={selectedSimulation} />,
     population: <PopulationPage simId={selectedSimulation} />,
-    transactions: <TransactionPage simId={selectedSimulation} />,
+    transactions: <TransactionPage simId={selectedSimulation} initialSearch={submittedSearch} />,
     behavior: <BehaviorPage simId={selectedSimulation} />,
     drift: renderDrift(),
     scenarios: renderScenarios(),
     networks: renderNetworks(),
     agents: <AgentIntelligencePage refreshKey={agentRefreshKey} simId={selectedSimulation} />,
     cases: <CaseManagementPage simId={selectedSimulation} />,
+    llm: <LLMInvestigatorPage simId={selectedSimulation} />,
     validation: renderValidation(),
     reports: renderReports(),
   }
@@ -370,29 +363,54 @@ function App() {
       <aside className="sidebar">
         <div className="brand-block">
           <div className="brand-mark">SBS</div>
-          <div className="brand-label">Synthetic Banking System</div>
+          <div><div className="brand-label">CLEARCASE</div><div className="brand-caption">AML intelligence</div></div>
         </div>
 
         <nav className="nav-stack">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-button ${active === item.id ? 'active' : ''}`}
-              onClick={() => setActive(item.id)}
-            >
-              {item.label}
-            </button>
+          {['Workspace', 'Monitoring', 'Investigation', 'Governance'].map((section) => (
+            <div className="nav-group" key={section}>
+              <div className="nav-section-label">{section}</div>
+              {navItems.filter((item) => item.section === section).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav-button ${active === item.id ? 'active' : ''}`}
+                  onClick={() => setActive(item.id)}
+                  aria-current={active === item.id ? 'page' : undefined}
+                >
+                  <span className={`nav-icon nav-icon-${item.id}`} aria-hidden="true" />
+                  {item.label}
+                </button>
+              ))}
+            </div>
           ))}
+          <div className="sidebar-footer">
+            <span className={`health-dot health-dot-${apiHealth}`} />
+            <span>API {apiHealth}</span>
+            <span className="sidebar-sim-count">{simulations.length} simulations</span>
+          </div>
         </nav>
       </aside>
 
       <main className="main-panel">
+        {dashboardError && <div className="panel text-red-700">Live dashboard data unavailable: {dashboardError}</div>}
         <header className="topbar">
-          <div className="search-box">
+          <form className="search-box" onSubmit={(event) => {
+            event.preventDefault()
+            setSubmittedSearch(globalSearch)
+            setActive('transactions')
+          }}>
             <span className="search-label">Search</span>
-            <div className="search-input">Search datasets, entities, scenarios</div>
-          </div>
+            <input
+              className="search-input"
+              type="search"
+              value={globalSearch}
+              onChange={(event) => setGlobalSearch(event.target.value)}
+              placeholder="Search transactions, accounts, beneficiaries"
+              aria-label="Search transaction or entity"
+            />
+            <button type="submit" className="search-submit">Search</button>
+          </form>
 
           <div className="header-actions">
             <label className="header-pill">
@@ -409,15 +427,14 @@ function App() {
                 ))}
               </select>
             </label>
-            <span className="header-pill success">Status: Completed</span>
+            <span className={`header-pill ${apiHealth === 'online' ? 'success' : ''}`}>API {apiHealth}</span>
             <button type="button" className="secondary-btn" onClick={generateSimulation} disabled={generatingSimulation || runningAgents}>
-              {generatingSimulation ? 'Generating…' : 'Generate Transactions'}
+              {generatingSimulation ? 'Generating…' : 'New simulation'}
             </button>
             <button type="button" className="secondary-btn" onClick={runAgents} disabled={!selectedSimulation || runningAgents || generatingSimulation}>
               {runningAgents ? 'Running agents…' : 'Run Agents'}
             </button>
-            <button type="button" className="secondary-btn">Notifications</button>
-            <div className="avatar">AK</div>
+            <button type="button" className="secondary-btn" onClick={() => setActive('llm')}>Open investigator</button>
           </div>
         </header>
         {agentStatus && (
@@ -428,10 +445,11 @@ function App() {
 
         <section className="page-header">
           <div>
-            <div className="eyebrow">Executive summary</div>
-            <h1>Synthetic Banking System</h1>
+            <div className="eyebrow">Financial crime operations</div>
+            <h1>{navItems.find((item) => item.id === active)?.label || 'Overview'}</h1>
+            <p className="page-context">{selectedSimulation ? `Reviewing ${selectedSimulation}` : 'Generate or select a simulation to begin analysis.'}</p>
           </div>
-          <div className="health-pill"><span className="health-dot" />System healthy</div>
+          <div className={`health-pill ${apiHealth !== 'online' ? 'health-pill-muted' : ''}`}><span className={`health-dot health-dot-${apiHealth}`} />{apiHealth === 'online' ? 'Services online' : `Services ${apiHealth}`}</div>
         </section>
 
         {pages[active]}

@@ -12,8 +12,10 @@ from sqlalchemy import create_engine, text
 
 from backend.agents.scoring import (
     behavior_agent,
+    behavior_drift_agent,
     combined_risk_agent,
     graph_agent,
+    ml_anomaly_agent,
     osint_agent,
     scenario_agent,
     similarity_agent,
@@ -67,7 +69,7 @@ def _neo4j_metrics(sim_id: str) -> dict[str, Any]:
     if not uri or not password:
         return {"hotspots": []}
     from neo4j import GraphDatabase
-    from neo4j.exceptions import Neo4jError
+    from neo4j.exceptions import DriverError, Neo4jError
     try:
         with GraphDatabase.driver(uri, auth=(user, password)) as driver:
             database = os.getenv("AML_NEO4J_DATABASE") or neo4j_config.get("database") or "neo4j"
@@ -88,7 +90,7 @@ def _neo4j_metrics(sim_id: str) -> dict[str, Any]:
                     simulation_id=sim_id,
                 )
                 return {"hotspots": [record.data() for record in records if record["entity_id"]]}
-    except (Neo4jError, ExceptionGroup) as exc:
+    except (DriverError, Neo4jError, OSError, ExceptionGroup) as exc:
         return {"hotspots": [], "warning": f"Neo4j unavailable: {exc}"}
 
 
@@ -112,8 +114,10 @@ def run_agents(sim_id: str) -> dict[str, Any]:
         scenarios = _read_table(engine, "criminal_scenarios", sim_id)
         results = transaction_agent(transactions)
         results.extend(behavior_agent(transactions, logins))
+        results.extend(behavior_drift_agent(transactions))
         results.extend(graph_agent(_neo4j_metrics(sim_id)))
         results.extend(similarity_agent(transactions))
+        results.extend(ml_anomaly_agent(transactions))
         results.extend(osint_agent(companies, beneficiaries))
         results.extend(scenario_agent(scenarios, transactions))
         results.extend(combined_risk_agent(results))
@@ -135,6 +139,7 @@ def run_agents(sim_id: str) -> dict[str, Any]:
 def get_agent_results(
     agent_name: str | None = None,
     limit: int = 100,
+    offset: int = 0,
     sim_id: str | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
@@ -154,15 +159,54 @@ def get_agent_results(
             params["run_id"] = run_id
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
-        query += " ORDER BY created_at DESC LIMIT :limit"
-        rows = pd.read_sql_query(text(query), con=engine, params={**params, "limit": limit}).to_dict("records")
+        count_query = "SELECT COUNT(*) FROM public.agent_results"
+        if conditions:
+            count_query += " WHERE " + " AND ".join(conditions)
+        total = int(pd.read_sql_query(text(count_query), con=engine, params=params).iloc[0, 0])
+        query += " ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+        rows = pd.read_sql_query(
+            text(query),
+            con=engine,
+            params={**params, "limit": limit, "offset": offset},
+        ).to_dict("records")
         for row in rows:
             row["result_data"] = json.loads(row["result_data"])
             if hasattr(row.get("created_at"), "isoformat"):
                 row["created_at"] = row["created_at"].isoformat()
-        return _json_safe({"count": len(rows), "results": rows})
+        return _json_safe({
+            "count": len(rows),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(rows) < total,
+            "results": rows,
+        })
     finally:
         engine.dispose()
+
+
+def get_agent_health() -> dict[str, Any]:
+    """Report optional Neo4j availability without making it a run prerequisite."""
+    try:
+        import yaml
+        config = yaml.safe_load(
+            (PROJECT_ROOT / "config" / "simulation.yaml").read_text(encoding="utf-8")
+        )
+        neo4j_config = config.get("storage", {}).get("neo4j", {}) or {}
+    except (OSError, TypeError):
+        neo4j_config = {}
+    uri = os.getenv("AML_NEO4J_URI") or neo4j_config.get("uri")
+    user = os.getenv("AML_NEO4J_USER") or neo4j_config.get("username", "neo4j")
+    password = os.getenv("AML_NEO4J_PASSWORD")
+    if not uri or not password:
+        return {"neo4j": {"status": "unconfigured", "available": False}}
+    try:
+        from neo4j import GraphDatabase
+        with GraphDatabase.driver(uri, auth=(user, password)) as driver:
+            driver.verify_connectivity()
+        return {"neo4j": {"status": "available", "available": True, "uri": uri}}
+    except Exception as exc:
+        return {"neo4j": {"status": "unavailable", "available": False, "uri": uri, "message": str(exc)}}
 
 
 def get_agent_runs(sim_id: str | None = None) -> list[dict[str, Any]]:
@@ -217,7 +261,7 @@ def get_investigation(result_id: str, sim_id: str, run_id: str | None = None) ->
         agent_name = finding["agent_name"]
 
         evidence: dict[str, Any] = {"transactions": [], "logins": [], "graph_neighbors": []}
-        if agent_name == "transaction":
+        if agent_name in {"transaction", "ml_anomaly"}:
             transaction_query = text(
                 'SELECT * FROM public."transactions" '
                 'WHERE simulation_id = :simulation_id AND transaction_id = :entity_id'
@@ -225,7 +269,7 @@ def get_investigation(result_id: str, sim_id: str, run_id: str | None = None) ->
             evidence["transactions"] = _json_rows(pd.read_sql_query(
                 transaction_query, engine, params={"simulation_id": sim_id, "entity_id": entity_id}
             ))
-        elif agent_name in {"behavior", "similarity", "decision"}:
+        elif agent_name in {"behavior", "behavior_drift", "similarity", "decision"}:
             evidence["transactions"] = _json_rows(pd.read_sql_query(
                 text(
                     'SELECT * FROM public."transactions" '
@@ -295,7 +339,7 @@ def _neo4j_neighbors(sim_id: str, entity_id: str) -> list[dict[str, Any]]:
     if not uri or not password:
         return []
     from neo4j import GraphDatabase
-    from neo4j.exceptions import Neo4jError
+    from neo4j.exceptions import DriverError, Neo4jError
     user = os.getenv("AML_NEO4J_USER") or neo4j_config.get("username", "neo4j")
     database = os.getenv("AML_NEO4J_DATABASE") or neo4j_config.get("database") or "neo4j"
     try:
@@ -314,5 +358,5 @@ def _neo4j_neighbors(sim_id: str, entity_id: str) -> list[dict[str, Any]]:
                 entity_id=entity_id,
             )
                 return [record.data() for record in records if record["entity_id"]]
-    except (Neo4jError, ExceptionGroup):
+    except (DriverError, Neo4jError, OSError, ExceptionGroup):
         return []

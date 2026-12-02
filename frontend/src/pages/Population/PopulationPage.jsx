@@ -13,16 +13,17 @@ export default function PopulationPage({ simId = '' }){
   const [age, setAge] = useState(null)
   const [geo, setGeo] = useState(null)
   const [accounts, setAccounts] = useState(null)
+  const [error, setError] = useState('')
 
   useEffect(()=>{
+    setError('')
     const loadTypes = async () => {
       try {
         const res = await fetch(`${API_BASE}/population/customer-types${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('customer-types unavailable')
         setTypes(await res.json())
-      } catch {
-        const fallback = await fetch('/population_customer_types.json').then((r) => r.json())
-        setTypes(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -31,9 +32,8 @@ export default function PopulationPage({ simId = '' }){
         const res = await fetch(`${API_BASE}/population/income-distribution${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('income unavailable')
         setIncome(await res.json())
-      } catch {
-        const fallback = await fetch('/population_income_distribution.json').then((r) => r.json())
-        setIncome(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -42,9 +42,8 @@ export default function PopulationPage({ simId = '' }){
         const res = await fetch(`${API_BASE}/population/age-distribution${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('age unavailable')
         setAge(await res.json())
-      } catch {
-        const fallback = await fetch('/population_age_distribution.json').then((r) => r.json())
-        setAge(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -53,9 +52,8 @@ export default function PopulationPage({ simId = '' }){
         const res = await fetch(`${API_BASE}/population/geography${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('geography unavailable')
         setGeo(await res.json())
-      } catch {
-        const fallback = await fetch('/population_geography.json').then((r) => r.json())
-        setGeo(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -65,9 +63,8 @@ export default function PopulationPage({ simId = '' }){
         if (!res.ok) throw new Error('account distribution unavailable')
         const data = await res.json()
         setAccounts({ accounts: data.breakdown?.map((b) => ({ type: b.type, count: b.count })) || [] })
-      } catch {
-        const fallback = await fetch('/account_distribution.json').then((r) => r.json())
-        setAccounts(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -80,6 +77,7 @@ export default function PopulationPage({ simId = '' }){
 
   return (
     <div className="space-y-6">
+      {error && <div className="panel text-red-700">Live population data unavailable: {error}</div>}
       <div className="panel">
         <div className="panel-header"><h2>Population</h2><span className="chip">Validate synthetic population</span></div>
       </div>

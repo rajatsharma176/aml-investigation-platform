@@ -78,6 +78,32 @@ It does not query live sanctions lists, news, or external identity providers.
 OSINT findings are persisted in `agent_results` and their source records are
 available from the investigation evidence endpoint.
 
+The LLM Investigator supports either Ollama or a local OpenAI-compatible chat
+server for evidence summaries and analyst suggestions. Both integrations are
+restricted to loopback endpoints; investigation evidence is not sent to hosted
+models.
+
+Ollama is the default. Install Ollama, start its local service, and pull a model:
+
+```powershell
+ollama pull llama3.1:8b
+ollama serve
+```
+
+To use LM Studio or another local OpenAI-compatible server, start its local API
+server and configure the backend before starting it:
+
+```powershell
+$env:AML_LLM_PROVIDER = "openai-compatible"
+$env:AML_LLM_BASE_URL = "http://127.0.0.1:1234"
+$env:AML_LLM_MODEL = "phi-3-mini-4k-instruct"
+```
+
+For either provider, set `AML_LLM_MODEL` to a locally available chat model. The
+dashboard checks local availability at `/api/llm/status`; report-generation
+requests use `/api/llm/report` and synthesize the findings from one complete
+agent run. The model drafts reports only and does not make case decisions.
+
 ## Quick start
 
 ```bash

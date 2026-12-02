@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any
 import json
+import math
 import uuid
 
 
@@ -12,6 +13,14 @@ def _number(value: Any) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, float) and math.isnan(value):
+        return False
+    return bool(value)
 
 
 def _result(agent: str, entity_type: str, entity_id: str, result_type: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -37,7 +46,7 @@ def transaction_agent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             score += 20
         if row.get("sender_country") and row.get("receiver_country") and row["sender_country"] != row["receiver_country"]:
             score += 20
-        if row.get("scenario_id"):
+        if _present(row.get("scenario_id")):
             score += 30
         if str(row.get("transaction_type", "")).upper() in {"CASH_WITHDRAWAL", "WIRE", "INTERNAL_TRANSFER"}:
             score += 10
@@ -52,7 +61,7 @@ def transaction_agent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     reason for reason, enabled in (
                         ("high_value", amount >= 50000),
                         ("cross_border", row.get("sender_country") != row.get("receiver_country")),
-                        ("scenario_linked", bool(row.get("scenario_id"))),
+                        ("scenario_linked", _present(row.get("scenario_id"))),
                     ) if enabled
                 ]},
             ))
@@ -79,6 +88,83 @@ def behavior_agent(transactions: list[dict[str, Any]], logins: list[dict[str, An
                 "behavioral_anomaly",
                 {"risk_score": score, "transaction_count": len(rows), "distinct_countries": len(countries), "distinct_devices": len(devices), "failed_logins": failed_logins[account]},
             ))
+    return results
+
+
+def behavior_drift_agent(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detect explainable changes between an account's historical and recent behavior."""
+    account_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in transactions:
+        account = row.get("sender_account_id")
+        if account:
+            account_rows[str(account)].append(row)
+
+    results = []
+    for account, rows in account_rows.items():
+        ordered_rows = sorted(rows, key=lambda row: str(row.get("timestamp") or ""))
+        if len(ordered_rows) < 6:
+            continue
+        split = max(3, int(len(ordered_rows) * 0.7))
+        if split >= len(ordered_rows):
+            split = len(ordered_rows) - 2
+        baseline = ordered_rows[:split]
+        recent = ordered_rows[split:]
+
+        def values(field: str, source: list[dict[str, Any]]) -> set[str]:
+            return {str(row.get(field)) for row in source if row.get(field) not in (None, "")}
+
+        def median_amount(source: list[dict[str, Any]]) -> float:
+            amounts = sorted(_number(row.get("amount")) for row in source)
+            middle = len(amounts) // 2
+            return amounts[middle] if len(amounts) % 2 else (amounts[middle - 1] + amounts[middle]) / 2
+
+        signals = []
+        baseline_countries = values("receiver_country", baseline)
+        baseline_devices = values("device_id", baseline)
+        baseline_ips = values("ip_id", baseline)
+        baseline_channels = values("channel", baseline)
+        recent_countries = values("receiver_country", recent)
+        recent_devices = values("device_id", recent)
+        recent_ips = values("ip_id", recent)
+        recent_channels = values("channel", recent)
+        if recent_countries - baseline_countries:
+            signals.append("new_destination_country")
+        if recent_devices - baseline_devices:
+            signals.append("new_device")
+        if recent_ips - baseline_ips:
+            signals.append("new_ip")
+        if recent_channels - baseline_channels:
+            signals.append("new_channel")
+
+        baseline_median = median_amount(baseline)
+        recent_median = median_amount(recent)
+        if baseline_median > 0 and recent_median >= baseline_median * 2:
+            signals.append("amount_regime_shift")
+        baseline_rate = len(baseline) / max(split, 1)
+        recent_rate = len(recent) / max(len(ordered_rows) - split, 1)
+        if recent_rate >= baseline_rate * 1.75:
+            signals.append("frequency_increase")
+
+        score = min(100, len(signals) * 20)
+        if score < 40:
+            continue
+        results.append(_result(
+            "behavior_drift",
+            "ACCOUNT",
+            account,
+            "behavior_drift",
+            {
+                "risk_score": score,
+                "shadow_mode": True,
+                "model": "historical_recent_behavior_comparison",
+                "baseline_transaction_count": len(baseline),
+                "recent_transaction_count": len(recent),
+                "baseline_amount_median": round(baseline_median, 2),
+                "recent_amount_median": round(recent_median, 2),
+                "signals": signals,
+                "recommendation": "prioritize_for_analyst_review",
+            },
+        ))
     return results
 
 
@@ -129,6 +215,70 @@ def similarity_agent(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "transaction_ids": [row.get("transaction_id") for row in rows[:10]],
             },
         ))
+    return results
+
+
+def ml_anomaly_agent(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rank transaction outliers against each sender account's own baseline.
+
+    This is an unsupervised shadow model: robust z-scores use the account median
+    and median absolute deviation, so no labels or hidden ground truth are used.
+    """
+    account_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in transactions:
+        account = row.get("sender_account_id")
+        if account:
+            account_rows[str(account)].append(row)
+
+    results = []
+    for account, rows in account_rows.items():
+        amounts = [_number(row.get("amount")) for row in rows]
+        if len(amounts) < 3:
+            continue
+        ordered = sorted(amounts)
+        median = ordered[len(ordered) // 2] if len(ordered) % 2 else (ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
+        deviations = sorted(abs(amount - median) for amount in amounts)
+        mad = deviations[len(deviations) // 2] if len(deviations) % 2 else (deviations[len(deviations) // 2 - 1] + deviations[len(deviations) // 2]) / 2
+        scale = max(mad * 1.4826, median * 0.05, 1.0)
+        countries = {str(row.get("receiver_country")) for row in rows if row.get("receiver_country")}
+        devices = {str(row.get("device_id")) for row in rows if row.get("device_id")}
+
+        for row in rows:
+            amount = _number(row.get("amount"))
+            amount_z = abs(amount - median) / scale
+            score = min(100, int(round(min(80, amount_z * 20))))
+            signals = []
+            if amount_z >= 3:
+                signals.append("amount_outlier")
+            if row.get("sender_country") and row.get("receiver_country") and row["sender_country"] != row["receiver_country"]:
+                score = min(100, score + 10)
+                signals.append("cross_border")
+            if row.get("receiver_country") and str(row.get("receiver_country")) not in countries:
+                score = min(100, score + 10)
+                signals.append("new_destination_country")
+            if row.get("device_id") and str(row.get("device_id")) not in devices:
+                score = min(100, score + 5)
+                signals.append("new_device")
+            if score < 60:
+                continue
+            results.append(_result(
+                "ml_anomaly",
+                "TRANSACTION",
+                str(row.get("transaction_id", "unknown")),
+                "ml_anomaly_score",
+                {
+                    "risk_score": score,
+                    "shadow_mode": True,
+                    "model": "robust_account_baseline",
+                    "features": ["amount", "cross_border", "destination_country", "device"],
+                    "amount": amount,
+                    "account_baseline_median": round(median, 2),
+                    "amount_robust_z": round(amount_z, 3),
+                    "baseline_transaction_count": len(rows),
+                    "signals": signals or ["multi_feature_outlier"],
+                    "recommendation": "prioritize_for_analyst_review",
+                },
+            ))
     return results
 
 

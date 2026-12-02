@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 const AGENTS = [
   { id: 'transaction', label: 'Transaction Agent', tone: 'blue', description: 'Scores high-value, cross-border, and scenario-linked transactions.' },
   { id: 'behavior', label: 'Behavior Agent', tone: 'purple', description: 'Finds account behavior anomalies across devices, countries, and logins.' },
+  { id: 'behavior_drift', label: 'Behavior Drift (shadow)', tone: 'indigo', description: 'Compares recent account behavior with its historical baseline without changing decisions.' },
   { id: 'graph', label: 'Graph Agent', tone: 'green', description: 'Identifies connected-network hotspots from Neo4j relationships.' },
   { id: 'similarity', label: 'Similarity Agent', tone: 'orange', description: 'Detects repeated transaction patterns by account and route.' },
+  { id: 'ml_anomaly', label: 'ML Anomaly (shadow)', tone: 'pink', description: 'Ranks explainable transaction outliers against each account baseline without changing decisions.' },
   { id: 'osint', label: 'OSINT Agent', tone: 'yellow', description: 'Scores simulated company and beneficiary intelligence indicators.' },
   { id: 'scenario', label: 'Scenario Agent', tone: 'teal', description: 'Detects and explains observable criminal scenario patterns.' },
   { id: 'decision', label: 'Combined Risk', tone: 'red', description: 'Prioritizes entities detected by multiple intelligence agents.' },
@@ -16,6 +18,9 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
   const [error, setError] = useState('')
   const [runs, setRuns] = useState([])
   const [selectedRun, setSelectedRun] = useState('')
+  const [resultPage, setResultPage] = useState(0)
+  const [resultTotals, setResultTotals] = useState({})
+  const [neo4jHealth, setNeo4jHealth] = useState(null)
   const [agentFilter, setAgentFilter] = useState('all')
   const [minimumRisk, setMinimumRisk] = useState(0)
   const [investigation, setInvestigation] = useState(null)
@@ -24,7 +29,7 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
   const [caseSaving, setCaseSaving] = useState(false)
   const [caseMessage, setCaseMessage] = useState('')
 
-  const loadResults = async (requestedRun = selectedRun) => {
+  const loadResults = useCallback(async (requestedRun = selectedRun) => {
     setLoading(true)
     setError('')
     try {
@@ -39,38 +44,37 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
         ? requestedRun
         : (availableRuns[0]?.run_id || '')
       setSelectedRun(runToLoad)
+      const healthResponse = await fetch('/api/agents/health')
+      if (healthResponse.ok) setNeo4jHealth((await healthResponse.json()).neo4j || null)
 
       const agentResults = await Promise.all(AGENTS.map(async (agent) => {
         const params = new URLSearchParams({
           agent: agent.id,
           limit: '250',
+          offset: String(resultPage * 250),
         })
         if (simId) params.set('sim_id', simId)
         if (runToLoad) params.set('run_id', runToLoad)
         const response = await fetch(`/api/agents/results?${params.toString()}`)
         if (!response.ok) throw new Error('Agent results are unavailable')
         const data = await response.json()
-        return data.results || []
+        return { agentId: agent.id, results: data.results || [], total: Number(data.total || 0) }
       }))
-      setResults(agentResults.flat())
+      setResults(agentResults.flatMap((item) => item.results))
+      setResultTotals(Object.fromEntries(agentResults.map((item) => [item.agentId, item.total])))
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false)
     }
-  }
+  }, [resultPage, selectedRun, simId])
 
   useEffect(() => {
     loadResults()
-  }, [refreshKey, simId])
+  }, [refreshKey, simId, resultPage, loadResults])
 
-  const grouped = useMemo(() => AGENTS.reduce((acc, agent) => {
-    acc[agent.id] = results.filter((result) => (
-      result.agent_name === agent.id
-      && Number(result.result_data?.risk_score || 0) >= minimumRisk
-    ))
-    return acc
-  }, {}), [results, minimumRisk])
+  const totalFindings = Object.values(resultTotals).reduce((sum, total) => sum + total, 0)
+  const maxResultPage = Math.max(0, ...Object.values(resultTotals).map((total) => Math.ceil(total / 250) - 1))
 
   const filteredResults = results
     .filter((result) => agentFilter === 'all' || result.agent_name === agentFilter)
@@ -79,6 +83,38 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
     .map((result) => ({ ...result, data: result.result_data || {} }))
     .sort((left, right) => (right.data.risk_score || 0) - (left.data.risk_score || 0))
     .slice(0, 8)
+  const comparisonRows = useMemo(() => {
+    const groupedByEntity = new Map()
+    results.forEach((result) => {
+      const key = `${String(result.entity_type || 'ENTITY').toUpperCase()}:${result.entity_id}`
+      const current = groupedByEntity.get(key) || {
+        key,
+        entityId: result.entity_id,
+        entityType: result.entity_type,
+        deterministic: 0,
+        anomaly: 0,
+        drift: 0,
+        decision: 0,
+        signals: new Set(),
+      }
+      const score = Number(result.result_data?.risk_score || 0)
+      if (result.agent_name === 'ml_anomaly') current.anomaly = Math.max(current.anomaly, score)
+      else if (result.agent_name === 'behavior_drift') current.drift = Math.max(current.drift, score)
+      else if (result.agent_name === 'decision') current.decision = Math.max(current.decision, score)
+      else current.deterministic = Math.max(current.deterministic, score)
+      ;(result.result_data?.signals || result.result_data?.reasons || []).forEach((signal) => current.signals.add(signal))
+      groupedByEntity.set(key, current)
+    })
+    return Array.from(groupedByEntity.values())
+      .map((row) => ({
+        ...row,
+        signals: Array.from(row.signals),
+        priority: Math.max(row.deterministic, row.anomaly, row.drift, row.decision),
+      }))
+      .filter((row) => row.anomaly || row.drift)
+      .sort((left, right) => right.priority - left.priority)
+      .slice(0, 12)
+  }, [results])
 
   const openInvestigation = async (result) => {
     setInvestigationLoading(true)
@@ -147,6 +183,12 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
         </div>
 
         {error && <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
+        {neo4jHealth && !neo4jHealth.available && (
+          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+            Graph Agent is unavailable because Neo4j is {neo4jHealth.status}. Other agents can still run.
+            {neo4jHealth.message && <span className="ml-1 text-xs">({neo4jHealth.message})</span>}
+          </div>
+        )}
         {loading ? (
           <div className="p-4 text-sm text-slate-500">Loading agent findings…</div>
         ) : (
@@ -155,13 +197,58 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
               <div key={agent.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <div className="flex items-center justify-between gap-3">
                   <span className={`delta ${agent.tone}`}>{agent.label}</span>
-                  <strong className="text-xl text-slate-900">{grouped[agent.id]?.length || 0}</strong>
+                  <strong className="text-xl text-slate-900">{(resultTotals[agent.id] || 0).toLocaleString()}</strong>
                 </div>
                 <p className="mt-3 text-sm leading-6 text-slate-600">{agent.description}</p>
-                <div className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">persisted findings</div>
+                <div className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                  persisted findings · page {resultPage + 1}
+                </div>
               </div>
             ))}
           </div>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2>Agent comparison</h2>
+            <p className="mt-1 text-sm text-slate-500">Shadow scores help prioritize review; deterministic decisions remain authoritative.</p>
+          </div>
+          <span className="chip">{totalFindings.toLocaleString()} findings · {comparisonRows.length} entities compared</span>
+        </div>
+        {comparisonRows.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-400">
+                <tr>
+                  <th className="px-3 py-3">Entity</th>
+                  <th className="px-3 py-3 text-right">Deterministic</th>
+                  <th className="px-3 py-3 text-right">ML anomaly</th>
+                  <th className="px-3 py-3 text-right">Behavior drift</th>
+                  <th className="px-3 py-3 text-right">Decision</th>
+                  <th className="px-3 py-3">Signals</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparisonRows.map((row) => (
+                  <tr key={row.key} className="border-b border-slate-100 last:border-0">
+                    <td className="px-3 py-3">
+                      <div className="font-medium text-slate-700">{row.entityId}</div>
+                      <div className="text-xs uppercase text-slate-400">{row.entityType}</div>
+                    </td>
+                    <td className="px-3 py-3 text-right font-semibold text-slate-700">{row.deterministic || '—'}</td>
+                    <td className="px-3 py-3 text-right font-semibold text-pink-600">{row.anomaly || '—'}</td>
+                    <td className="px-3 py-3 text-right font-semibold text-indigo-600">{row.drift || '—'}</td>
+                    <td className="px-3 py-3 text-right font-semibold text-rose-600">{row.decision || '—'}</td>
+                    <td className="px-3 py-3 text-xs text-slate-500">{row.signals.slice(0, 3).join(', ') || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-4 text-sm text-slate-500">No ML or behavior drift findings are available for this run.</div>
         )}
       </div>
 
@@ -171,6 +258,7 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
           <div className="flex items-center gap-2">
             <select className="input" value={selectedRun} onChange={(event) => {
               setSelectedRun(event.target.value)
+              setResultPage(0)
               loadResults(event.target.value)
             }} aria-label="Agent run">
               {runs.length
@@ -214,6 +302,19 @@ export default function AgentIntelligencePage({ refreshKey = 0, simId = '' }) {
         ) : (
           <div className="p-4 text-sm text-slate-500">No persisted findings yet. Run the agents from the API first.</div>
         )}
+        <div className="flex items-center justify-between border-t border-slate-200 p-3 text-sm">
+          <span className="text-slate-500">
+            Showing page {resultPage + 1} of {Math.max(1, maxResultPage + 1)}
+          </span>
+          <div className="flex gap-2">
+            <button type="button" className="btn" disabled={resultPage === 0 || loading} onClick={() => setResultPage((page) => page - 1)}>
+              Previous
+            </button>
+            <button type="button" className="btn" disabled={resultPage >= maxResultPage || loading} onClick={() => setResultPage((page) => page + 1)}>
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {(investigationLoading || investigation) && (

@@ -148,6 +148,20 @@ def get_transactions_summary(sim_id: str) -> dict[str, Any]:
     }
 
 
+def get_daily_activity(sim_id: str) -> dict[str, Any]:
+    rows = read_csv_rows(sim_id, "transactions.csv")
+    counts: Counter[str] = Counter()
+    for row in rows:
+        timestamp = row.get("timestamp")
+        if timestamp:
+            counts[timestamp[:10]] += 1
+    days = sorted(counts)
+    return {
+        "days": [{"date": day, "count": counts[day]} for day in days],
+        "total": sum(counts.values()),
+    }
+
+
 def get_transaction_type_distribution(sim_id: str) -> dict[str, Any]:
     rows = read_csv_rows(sim_id, "transactions.csv")
     if not rows:

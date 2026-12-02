@@ -23,8 +23,7 @@
 ## PostgreSQL status
 - Schema bootstrap is ready in [database/postgres_schema.sql](C:/Users/rajar/OneDrive/Desktop/aml_simulation_engine/database/postgres_schema.sql)
 - Exporter and schema generation are implemented in [aml_simulator/exporters/postgres.py](C:/Users/rajar/OneDrive/Desktop/aml_simulation_engine/aml_simulator/exporters/postgres.py)
-- Real environment validation is currently blocked because no Postgres server is reachable on localhost:5432 in this environment
-- Once a live Postgres endpoint or connection string is available, the next step is to run schema initialization and insert a sample dataset to validate the canonical contract end-to-end
+- Real environment validation is now passing against the configured PostgreSQL service; the deterministic verification script populated and checked the canonical tables.
 
 ## Update 2026-08-27 — Neo4j integration
 - Added a modular Neo4j exporter in [aml_simulator/exporters/neo4j.py](C:/Users/rajar/OneDrive/Desktop/aml_simulation_engine/aml_simulator/exporters/neo4j.py) that builds an observable graph from the canonical CSV datasets.
@@ -37,11 +36,10 @@
 - Schema ambiguity discovered: merchant-linked beneficiaries are preserved as Beneficiary properties because Merchant nodes are out of scope for this phase; merchant transactions are resolved through Beneficiary links when possible, otherwise skipped with a warning.
 
 ## Remaining work
-1. Complete live data wiring for Overview, Behavior, Population, Scenarios, Validation, and Reports pages and verify end-to-end payloads
-2. Add PostgreSQL connection and schema initialization in a real environment (requires a running DB or provided connection string)
-3. Add live Neo4j verification against a running database endpoint
-4. Add deeper AML investigation workflows beyond the dashboard shell and analytics endpoints
-5. Continue dashboard polish for the remaining pages and refine the executive narrative
+1. Add live Neo4j verification when a Neo4j service is available; local port 7687 is currently unreachable.
+2. Add authentication, authorization, structured audit actors, and deployment configuration for production operation.
+3. Add CI integration jobs for PostgreSQL and Neo4j service containers.
+4. Continue executive narrative polish and richer graph/scenario visualizations.
 
 ## Next phases
 1. PostgreSQL storage integration in a real environment
@@ -51,11 +49,16 @@
 5. Research experiments and production refinement
 
 ## Immediate actions
-- finalize live analytics service payloads for each /api endpoint
-- validate export path against the canonical contract in a real DB environment
-- then move to Neo4j node/relationship creation
-- continue refining the remaining dashboard pages and case-level drill-downs
-- keep validating the simulated output bundle after each integration milestone
+- run Neo4j verification against a reachable database endpoint
+- add deployment and authentication controls
+- continue validating the simulated output bundle after each integration milestone
+
+## Update 2026-11-14 — Investigation workflow and dashboard productionization
+- Added case detail retrieval with finding evidence and persisted audit history.
+- Case Management now supports evidence review, status, priority, assignee, disposition, notes, and audit history.
+- Dashboard APIs return explicit live-data errors instead of fabricated analytics fallback payloads.
+- Added responsive navigation, keyboard focus states, disabled-control styling, and frontend production validation.
+- PostgreSQL connectivity and deterministic export verification passed.
 
 ## UI progress (updated 2026-08-16)
 - Concept Drift Laboratory: implemented (frontend mock + interactive selector)

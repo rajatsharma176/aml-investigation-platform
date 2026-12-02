@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import uuid
 from typing import Any
 
@@ -12,6 +13,7 @@ from backend.agents.runner import _postgres_uri
 
 VALID_STATUSES = {"OPEN", "INVESTIGATING", "ESCALATED", "CLOSED"}
 VALID_DISPOSITIONS = {"SUSPICIOUS", "NOT_SUSPICIOUS", "INSUFFICIENT_EVIDENCE", "NONE"}
+VALID_PRIORITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 
 
 def _ensure_table(engine: Any) -> None:
@@ -36,6 +38,22 @@ def _ensure_table(engine: Any) -> None:
         connection.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_cases_sim_result "
             "ON public.agent_cases (simulation_id, result_id)"
+        ))
+        connection.execute(text(
+            """
+            CREATE TABLE IF NOT EXISTS public.agent_case_events (
+                event_id VARCHAR(64) PRIMARY KEY,
+                case_id VARCHAR(64) NOT NULL,
+                event_type VARCHAR(32) NOT NULL,
+                actor VARCHAR(128) NOT NULL DEFAULT 'system',
+                changes TEXT NOT NULL DEFAULT '{}',
+                created_at TIMESTAMP NOT NULL
+            )
+            """
+        ))
+        connection.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_agent_case_events_case "
+            "ON public.agent_case_events (case_id, created_at DESC)"
         ))
 
 
@@ -75,7 +93,7 @@ def create_case(
     engine = create_engine(_postgres_uri())
     try:
         _ensure_table(engine)
-        if priority not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        if priority not in VALID_PRIORITIES:
             raise ValueError("invalid case priority")
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         case_id = f"CASE_{uuid.uuid4().hex[:12]}"
@@ -98,6 +116,7 @@ def create_case(
             created = connection.execute(text(
                 "SELECT * FROM public.agent_cases WHERE case_id = :case_id"
             ), {"case_id": case_id}).mappings().first()
+            _record_event(connection, case_id, "CREATED", {"priority": priority, "result_id": result_id})
             return _serialize(dict(created))
     finally:
         engine.dispose()
@@ -112,7 +131,7 @@ def update_case(case_id: str, sim_id: str, changes: dict[str, Any]) -> dict[str,
         raise ValueError("invalid case status")
     if "disposition" in updates and updates["disposition"] not in VALID_DISPOSITIONS:
         raise ValueError("invalid case disposition")
-    if "priority" in updates and updates["priority"] not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+    if "priority" in updates and updates["priority"] not in VALID_PRIORITIES:
         raise ValueError("invalid case priority")
 
     engine = create_engine(_postgres_uri())
@@ -130,6 +149,49 @@ def update_case(case_id: str, sim_id: str, changes: dict[str, Any]) -> dict[str,
             ), {"case_id": case_id, "simulation_id": sim_id}).mappings().first()
             if not row:
                 raise FileNotFoundError("case not found")
+            _record_event(connection, case_id, "UPDATED", {key: value for key, value in updates.items() if key != "updated_at"})
             return _serialize(dict(row))
+    finally:
+        engine.dispose()
+
+
+def _record_event(connection: Any, case_id: str, event_type: str, changes: dict[str, Any], actor: str = "system") -> None:
+    connection.execute(text(
+        "INSERT INTO public.agent_case_events "
+        "(event_id, case_id, event_type, actor, changes, created_at) "
+        "VALUES (:event_id, :case_id, :event_type, :actor, :changes, :created_at)"
+    ), {
+        "event_id": f"EVENT_{uuid.uuid4().hex[:12]}",
+        "case_id": case_id,
+        "event_type": event_type,
+        "actor": actor,
+        "changes": json.dumps(changes, default=str),
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+
+
+def get_case_detail(case_id: str, sim_id: str) -> dict[str, Any]:
+    engine = create_engine(_postgres_uri())
+    try:
+        _ensure_table(engine)
+        with engine.begin() as connection:
+            row = connection.execute(text(
+                "SELECT * FROM public.agent_cases WHERE case_id = :case_id AND simulation_id = :simulation_id"
+            ), {"case_id": case_id, "simulation_id": sim_id}).mappings().first()
+            if not row:
+                raise FileNotFoundError("case not found")
+            events = connection.execute(text(
+                "SELECT event_id, event_type, actor, changes, created_at "
+                "FROM public.agent_case_events WHERE case_id = :case_id ORDER BY created_at DESC"
+            ), {"case_id": case_id}).mappings().all()
+            case = _serialize(dict(row))
+            audit = []
+            for event in events:
+                item = dict(event)
+                item["changes"] = json.loads(item["changes"] or "{}")
+                audit.append(_serialize(item))
+        from backend.agents.runner import get_investigation
+        investigation = get_investigation(case["result_id"], sim_id, run_id=case.get("run_id"))
+        return {"case": case, "audit": audit, "investigation": investigation}
     finally:
         engine.dispose()
