@@ -11,16 +11,17 @@ export default function BehaviorPage({ simId = '' }) {
   const [devices, setDevices] = useState(null)
   const [beneficiaries, setBeneficiaries] = useState(null)
   const [comparison, setComparison] = useState(null)
+  const [error, setError] = useState('')
 
   useEffect(() => {
+    setError('')
     const loadHourly = async () => {
       try {
         const res = await fetch(`${API_BASE}/behavior/hourly${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('hourly api unavailable')
         setHourly(await res.json())
-      } catch {
-        const fallback = await fetch('/behavior_hourly.json').then((r) => r.json())
-        setHourly(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -29,9 +30,8 @@ export default function BehaviorPage({ simId = '' }) {
         const res = await fetch(`${API_BASE}/behavior/device-distribution${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('device api unavailable')
         setDevices(await res.json())
-      } catch {
-        const fallback = await fetch('/behavior_device_distribution.json').then((r) => r.json())
-        setDevices(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -40,9 +40,8 @@ export default function BehaviorPage({ simId = '' }) {
         const res = await fetch(`${API_BASE}/behavior/beneficiary-growth${simId ? `?sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('beneficiary api unavailable')
         setBeneficiaries(await res.json())
-      } catch {
-        const fallback = await fetch('/behavior_beneficiary_growth.json').then((r) => r.json())
-        setBeneficiaries(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -51,9 +50,8 @@ export default function BehaviorPage({ simId = '' }) {
         const res = await fetch(`${API_BASE}/behavior/customer-comparison?groupA=students&groupB=employees${simId ? `&sim_id=${encodeURIComponent(simId)}` : ''}`)
         if (!res.ok) throw new Error('comparison api unavailable')
         setComparison(await res.json())
-      } catch {
-        const fallback = await fetch('/behavior_customer_comparison.json').then((r) => r.json())
-        setComparison(fallback)
+      } catch (err) {
+        setError(err.message)
       }
     }
 
@@ -65,6 +63,7 @@ export default function BehaviorPage({ simId = '' }) {
 
   return (
     <div className="space-y-6">
+      {error && <div className="panel text-red-700">Live behavior data unavailable: {error}</div>}
       <div className="panel">
         <div className="panel-header"><h2>Behavior Analytics</h2><span className="chip">Time-of-day, devices, beneficiaries</span></div>
       </div>

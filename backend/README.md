@@ -19,7 +19,10 @@ Endpoints:
 - GET /api/simulations/{sim_id}/transactions?limit=100&offset=0
 - GET /api/simulations/{sim_id}/transactions/stream?rows=200
 - GET /api/simulations/{sim_id}/customers?limit=200
+- GET /api/llm/status
+- POST /api/llm/report
 
 Notes:
 - The backend expects the outputs/ folder to contain SIM_<id>/ subfolders produced by the simulator.
 - CORS is enabled for localhost:4173 so the React dev server can call the API during development.
+- LLM investigation uses local Ollama by default. A loopback-only OpenAI-compatible server can be selected with `AML_LLM_PROVIDER=openai-compatible`, `AML_LLM_BASE_URL`, and `AML_LLM_MODEL`.

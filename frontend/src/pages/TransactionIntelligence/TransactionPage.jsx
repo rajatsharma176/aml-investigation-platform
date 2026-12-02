@@ -7,7 +7,7 @@ import TransactionChannelsChart from './TransactionChannelsChart'
 import TransactionTable from './TransactionTable'
 import TransactionDrawer from './TransactionDrawer'
 
-export default function TransactionPage({ simId }) {
+export default function TransactionPage({ simId, initialSearch = '' }) {
   const [summary, setSummary] = useState(null)
   const [activity, setActivity] = useState(null)
   const [types, setTypes] = useState(null)
@@ -17,19 +17,38 @@ export default function TransactionPage({ simId }) {
   const [pageSize, setPageSize] = useState(100)
   const [totalTransactions, setTotalTransactions] = useState(0)
   const [hasMore, setHasMore] = useState(false)
-  const [filters, setFilters] = useState({ search: '', date_range: '', country: '', transaction_type: '' })
+  const [filters, setFilters] = useState({ search: initialSearch, date_range: '', country: '', transaction_type: '' })
   const [appliedFilters, setAppliedFilters] = useState(filters)
   const [drawerTx, setDrawerTx] = useState(null)
+  const [error, setError] = useState('')
 
   useEffect(() => {
+    setPage(0)
+    setFilters((current) => ({ ...current, search: initialSearch }))
+    setAppliedFilters((current) => ({ ...current, search: initialSearch }))
+  }, [initialSearch])
+
+  useEffect(() => {
+    setError('')
     const query = simId ? `?sim_id=${encodeURIComponent(simId)}` : ''
-    fetch(`/api/transactions/summary${query}`).then((r) => r.json()).then(setSummary).catch(() => {})
-    fetch(`/api/transactions/summary${query}`).then((r) => r.json()).then((data) => {
-      const total = Number(data.total || 0)
-      setActivity({ daily: Array.from({ length: 7 }, (_, index) => ({ count: Math.round(total * (0.04 + index * 0.015)) })) })
-    }).catch(() => {})
-    fetch(`/api/transactions/types${query}`).then((r) => r.json()).then(setTypes).catch(() => {})
-    fetch(`/api/transactions/channels${query}`).then((r) => r.json()).then(setChannels).catch(() => {})
+    fetch(`/api/transactions/summary${query}`).then((r) => {
+      if (!r.ok) throw new Error(`Transaction summary failed: ${r.status}`)
+      return r.json()
+    }).then(setSummary).catch((err) => setError(err.message))
+    fetch(`/api/transactions/activity${query}`).then((r) => {
+      if (!r.ok) throw new Error(`Transaction activity failed: ${r.status}`)
+      return r.json()
+    }).then((data) => {
+      setActivity({ daily: (data.days || []).map((day) => ({ day: day.date, count: Number(day.count || 0) })) })
+    }).catch((err) => setError(err.message))
+    fetch(`/api/transactions/types${query}`).then((r) => {
+      if (!r.ok) throw new Error(`Transaction types failed: ${r.status}`)
+      return r.json()
+    }).then(setTypes).catch((err) => setError(err.message))
+    fetch(`/api/transactions/channels${query}`).then((r) => {
+      if (!r.ok) throw new Error(`Transaction channels failed: ${r.status}`)
+      return r.json()
+    }).then(setChannels).catch((err) => setError(err.message))
   }, [simId])
 
   useEffect(() => {
@@ -52,7 +71,8 @@ export default function TransactionPage({ simId }) {
         setTotalTransactions(d.total || 0)
         setHasMore(Boolean(d.has_more))
       })
-      .catch(() => {
+      .catch((err) => {
+        setError(err.message)
         setTableData([])
         setTotalTransactions(0)
         setHasMore(false)
@@ -64,6 +84,7 @@ export default function TransactionPage({ simId }) {
 
   return (
     <div className="space-y-6">
+      {error && <div className="panel text-red-700">Live transaction data unavailable: {error}</div>}
       <div className="panel fixed-top">
         <TransactionFilters
           filters={filters}
